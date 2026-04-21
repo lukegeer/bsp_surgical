@@ -80,6 +80,8 @@ def main():
                          "predicted dxyz instead.")
     ap.add_argument("--oracle-yaw", action="store_true",
                     help="Override model's yaw with proprio[18] (true needle yaw).")
+    ap.add_argument("--track-achieved", action="store_true",
+                    help="Recompute target_xyz each step to track current achieved_goal.")
     ap.add_argument("--task-id-override", type=str, default=None)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--device", default="auto")
@@ -185,6 +187,9 @@ def main():
                 steps_this = 0; arrived = False; min_d = float("inf")
                 while steps_this < args.max_steps_per_wp and total < args.max_steps:
                     v = _pad(obs["observation"], S)
+                    if args.track_achieved and not ((not args.no_desired_goal_snap) and feedback == "achieved" and is_last):
+                        ach_cur = np.asarray(obs["achieved_goal"], dtype=np.float32)[:3]
+                        target_xyz = (ach_cur + sub["dxyz"]).astype(np.float32)
                     ee_now = (np.asarray(obs["achieved_goal"], dtype=np.float32)[:3]
                                if feedback == "achieved" else v[:3])
                     g_vec = (target_xyz - ee_now).astype(np.float32)

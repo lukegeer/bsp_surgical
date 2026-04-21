@@ -93,6 +93,11 @@ def main():
                     help="Override the model's predicted yaw with the true "
                          "needle yaw from proprio[18]. Isolates the effect of "
                          "yaw prediction quality on grasp success.")
+    ap.add_argument("--track-achieved", action="store_true",
+                    help="Recompute target_xyz = current_ach + dxyz at every "
+                         "env step (not just at subgoal entry). Prevents "
+                         "chasing stale targets when the object slides due to "
+                         "gripper contact during approach.")
     ap.add_argument("--task-id-override", type=str, default=None,
                     help="If set, query the regressor using this task's id "
                          "instead of args.task. For held-out zero-shot evals.")
@@ -181,6 +186,12 @@ def main():
                 arrived = False; min_d = float("inf"); steps_this = 0
                 while steps_this < args.max_steps_per_wp and total < args.max_steps:
                     v = _pad(obs["observation"], S)
+                    # Optionally update target_xyz to track the current object
+                    # position so the gripper doesn't chase a stale target when
+                    # the object has slid during approach.
+                    if args.track_achieved and not ((not args.no_desired_goal_snap) and feedback == "achieved" and q["done_p"] > 0.5):
+                        ach_cur = np.asarray(obs["achieved_goal"], dtype=np.float32)[:3]
+                        target_xyz = (ach_cur + q["dxyz"]).astype(np.float32)
                     ee_now = (np.asarray(obs["achieved_goal"], dtype=np.float32)[:3]
                                if feedback == "achieved" else v[:3])
                     g_vec = (target_xyz - ee_now).astype(np.float32)
