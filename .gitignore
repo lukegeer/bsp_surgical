@@ -26,6 +26,7 @@ third_party/
 *.pid
 /Miniconda*.sh
 *.pptx
+PRESENTATION_*.md
 
 # python
 __pycache__/

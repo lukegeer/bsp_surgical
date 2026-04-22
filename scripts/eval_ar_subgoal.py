@@ -98,6 +98,10 @@ def main():
                          "env step (not just at subgoal entry). Prevents "
                          "chasing stale targets when the object slides due to "
                          "gripper contact during approach.")
+    ap.add_argument("--use-iql-actuator", action="store_true",
+                    help="Use the IQL policy's output directly as the action, "
+                         "without P-controller override. Tests whether the "
+                         "learned actuator is competitive with the P-controller.")
     ap.add_argument("--task-id-override", type=str, default=None,
                     help="If set, query the regressor using this task's id "
                          "instead of args.task. For held-out zero-shot evals.")
@@ -199,14 +203,19 @@ def main():
                     g = torch.from_numpy(np.concatenate([g_vec, [jaw_sign]]).astype(np.float32)).unsqueeze(0).to(device)
                     with torch.no_grad():
                         a = pi.act(s, g).squeeze(0).cpu().numpy()
-                    a[:3] = np.clip(args.pd_gain * g_vec, -1.0, 1.0)
+                    if not args.use_iql_actuator:
+                        a[:3] = np.clip(args.pd_gain * g_vec, -1.0, 1.0)
                     if target_roll is not None:
                         cr = float(v[5])
                         dr = (target_roll - cr + np.pi/2) % np.pi - np.pi/2
-                        a[3] = 0.0 if abs(dr) < args.roll_tol else float(np.clip(args.pd_gain_roll * dr, -0.3, 0.3))
+                        if not args.use_iql_actuator:
+                            a[3] = 0.0 if abs(dr) < args.roll_tol else float(np.clip(args.pd_gain_roll * dr, -0.3, 0.3))
                     else:
-                        dr = 0.0; a[3] = 0.0
-                    a[4] = jaw_sign if abs(jaw_sign) > 0.1 else 0.0
+                        dr = 0.0
+                        if not args.use_iql_actuator:
+                            a[3] = 0.0
+                    if not args.use_iql_actuator:
+                        a[4] = jaw_sign if abs(jaw_sign) > 0.1 else 0.0
                     a = np.clip(a, -1.0, 1.0)
                     obs, _, env_done, info = env.step(a)
                     total += 1; steps_this += 1; steps_since_plan += 1
