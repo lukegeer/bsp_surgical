@@ -27,6 +27,12 @@ third_party/
 /Miniconda*.sh
 *.pptx
 PRESENTATION_*.md
+PROJECT_SUMMARY.md
+
+# presentation/demo helpers — kept locally, not tracked
+scripts/build_pptx.py
+scripts/make_presentation_plots.py
+scripts/render_video.py
 
 # python
 __pycache__/
