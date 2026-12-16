@@ -61,3 +61,6 @@ venv/
 
 # claude-code session memory (private, not project code)
 .claude/
+
+# report figures are tracked
+!report/figures/*.png

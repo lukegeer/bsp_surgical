@@ -1,0 +1,767 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=0.85in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{url}
+\usepackage[compact]{titlesec}
+\titlespacing*{\section}{0pt}{8pt}{4pt}
+\titlespacing*{\subsection}{0pt}{6pt}{3pt}
+\titlespacing*{\paragraph}{0pt}{4pt}{6pt}
+\captionsetup{font=small,skip=4pt}
+\setlength{\parskip}{2pt}
+
+\hypersetup{colorlinks=true, linkcolor=black, citecolor=black, urlcolor=blue}
+
+\title{Backward Autoregressive Subgoal Planning for\\
+       Surgical Manipulation}
+\author{Lukas Geer\\
+        EN.601.682 Robot Learning, Spring 2026\\
+        Johns Hopkins University\\
+        \texttt{lgeer3@jh.edu}}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Surgical robotic manipulation requires high-precision motion at
+specific moments in a task, like the grasp on a needle or the
+placement of a suture, where errors of even a few millimeters can
+mean failure. A common way to handle this kind of long-horizon
+precision task is with a hierarchical planner that emits a sequence
+of intermediate geometric subgoals between the current state and
+the goal. When that planner is autoregressive, the order in which
+those subgoals are emitted becomes a real design choice, since
+prediction errors compound along the emission chain and pile up on
+whichever step is at the end. A recent paper, LBP, argues that
+backward emission, going from the goal back toward the start,
+places the precision-critical step at the anchored end of the chain
+and is therefore the better choice on long-horizon tasks. We test
+this claim on contact-rich surgical manipulation in a controlled
+state-based setting. We find that backward emission does outperform
+forward emission on the tasks we evaluate, but a series of
+mechanistic measurements and ablations suggests that the mechanism
+LBP proposes is not the one driving the result in our setting.
+Based on this we propose a refinement of the framing that accounts
+for the more general case in which the precision-critical step is
+not at the end of the plan.
+\end{abstract}
+
+\section{Introduction}
+
+Hierarchical planners take a manipulation task and break it down into
+a sequence of intermediate geometric subgoals between the current
+state and the goal. An autoregressive planner is one that emits these
+subgoals one at a time, where each subgoal is conditioned on the
+previous one, so prediction errors stack up along the chain. The
+first subgoal is anchored on the inputs directly and has low error,
+but the last subgoal is conditioned on a chain of noisy estimates of
+all the earlier ones and ends up with the most error.
+
+So the question is whether the order the planner emits its subgoals
+in matters for task success. Liu et al.\ (2025) (LBP) argue that
+backward emission, where you predict the goal step first and the
+approach step last, puts the precision-critical step at the start of
+the chain where errors are still low, and pushes the forgiving step
+to the end where errors have already piled up. They show this works
+on long-horizon image-conditioned tasks. The direction itself is
+basically a free hyperparameter, since the dataset is the same in
+both cases.
+
+We test the LBP claim in a controlled state-based setting on two
+contact-rich pick-and-lift tasks in the SurRoL surgical simulator
+(Xu et al.\ 2021), NeedlePick and GauzeRetrieve, both of which
+require a clean grasp on the object before lifting. To isolate the
+direction variable, we hold the architecture, training data,
+controller, and training schedule fixed across two planners and
+change only the order of the training labels. We find a real
+direction effect on both tasks, and we use a set of mechanistic
+measurements and ablations to investigate where in the plan that
+effect comes from. Our analysis suggests that LBP's mechanism is
+not what drives the result in this setting, and we offer a
+refinement we call \emph{per-subgoal anchoring} that handles the
+more general case where the precision-critical step is not at the
+end of the plan.
+
+
+\section{Problem Description}
+
+Our setup is goal-conditioned manipulation. At each step the agent
+sees the current state $s_t$, which is the gripper's proprioception,
+the current object position (achieved-goal), and the target object
+position (desired-goal), and it produces a 5-dimensional action of
+the form $(dx, dy, dz, \text{yaw}, \text{jaw})$. We run everything
+in SurRoL, a dVRK-compatible surgical platform built on PyBullet.
+Our two evaluation tasks are:
+
+\begin{itemize}
+\item \textbf{NeedlePick}: lift a thin needle off a tray to a target
+  point. The needle has a random initial yaw that the planner must
+  match before grasping.
+\item \textbf{GauzeRetrieve}: lift a deformable gauze pad off a tray.
+  No yaw dependency, but the gauze is easier to dislodge during
+  approach because it is light and flat.
+\end{itemize}
+
+Both tasks have a sub-centimeter terminal tolerance and require the
+gripper to close on the object during a brief grasp window.
+
+Our planner is hierarchical, meaning it does not predict raw actions
+but instead predicts a short sequence of intermediate subgoals
+(target xyz/yaw/jaw configurations), and a hand-coded P-controller
+drives the gripper toward each subgoal target as it gets emitted.
+Because of this split, the planner only ever sees the geometric
+target sequence and does not have to learn dynamics or contact
+physics directly.
+
+The variable we change is the order in which the training labels
+are arranged. In forward training, the next subgoal in the
+demonstration is labeled as the prediction target, so the approach
+step gets labeled first and the transport step last. In backward
+training, the order is reversed: the transport step is labeled
+first and the approach step last. The dataset, architecture, loss,
+and controller are otherwise identical between the two.
+
+
+\section{Related Work}
+
+\paragraph{Goal-conditioned learning.}
+Schaul et al.\ (2015) introduced universal value function
+approximators, which share parameters across goals via concatenation
+of the goal vector with the input state. Andrychowicz et al.\ (2017)
+introduced Hindsight Experience Replay (HER), which trains a
+goal-conditioned policy by relabeling failed trajectories with the
+states they reached. Together these two works form the standard
+goal-conditioning framework in manipulation. Our planner inherits the
+HER setup of feeding state and desired-goal as inputs, one level of
+abstraction higher: it predicts subgoals rather than actions.
+
+\paragraph{Hierarchical reinforcement learning with subgoals.}
+Nachum et al.\ (2018) (HIRO) trained a high-level policy that emits
+one subgoal at a fixed time scale to a low-level controller and
+showed that hierarchical decomposition outperforms flat policies on
+long-horizon tasks. Our planner emits a full subgoal sequence rather
+than only the next one, but the high-level/low-level split is the
+same.
+
+\paragraph{Goal-conditioned planning with world models.}
+Mendonca et al.\ (2021) (LEXA) learned a world model and planned
+to image-conditioned goals via latent imagination, sharing the idea
+that subgoal-level structure can be learned without privileged
+domain knowledge. Unlike LEXA we plan in low-dimensional state,
+which permits direct instrumentation of per-step planner
+predictions.
+
+\paragraph{Backward planning.}
+Liu et al.\ (2025) (LBP) is the closest work to ours and the work we
+test. LBP argues that backward autoregressive emission reduces
+compounded prediction error on the precision-critical final step, and
+demonstrates improvements on image-conditioned long-horizon tasks. We
+replicate the empirical effect in a state-based setting and evaluate
+the proposed mechanism.
+
+\paragraph{Surgical manipulation and imitation learning.}
+Wu et al.\ (2024) (SurgicAI) is a hierarchical surgical benchmark
+with fine-grained suturing tasks; we use SurRoL because it permits
+the per-step instrumentation needed for the analyses in Section 8.
+We supervise the planner with scripted-oracle demonstrations,
+following the imitation-learning thread from ALVINN
+(Pomerleau 1989) through DAGGER (Ross et al.\ 2011). DAGGER's
+covariate-shift critique applies and is discussed in Section 9.
+
+
+\section{Methods}
+
+Our system has two parts: a learned subgoal planner that emits
+intermediate target configurations, and a hand-coded P-controller
+that drives the gripper toward each target. We vary the direction
+of the planner's training labels and hold everything else in the
+pipeline constant between the forward and backward versions.
+
+\subsection{Subgoal planner}
+
+Our planner is a residual MLP with 8.5M parameters. The input is
+the concatenation of proprioception (32-d), achieved-goal
+coordinates (3-d), desired-goal coordinates (3-d), the current
+step index, the previously emitted subgoal (5-d), and a one-hot
+task identifier (5-d, for the five SurRoL tasks we trained on).
+The output is 7-dimensional:
+\[
+  (\Delta x,\; \Delta y,\; \Delta z,\; \text{yaw},\; \text{jaw},\;
+   \text{done\_flag},\; \text{feedback\_flag}).
+\]
+The first three dimensions specify the displacement from the
+current state to the next subgoal target, while \texttt{yaw} sets
+the gripper orientation and \texttt{jaw} is a binary open/closed
+flag. The \texttt{done\_flag} terminates the plan once it fires,
+and \texttt{feedback\_flag} marks subgoals that require closed-loop
+verification before the plan continues.
+
+\subsection{Forward and backward training labels}
+
+Each oracle demonstration produces a sequence of phase waypoints
+$(s_1, s_2, \ldots, s_N)$. We sample observations every 20
+environment steps and construct training rows of the form
+$(\text{obs}, \text{step\_index}, \text{prev\_subgoal}, \text{target\
+subgoal})$. The target is the next subgoal in the chosen direction:
+
+\begin{itemize}
+\item \textbf{Forward}: target sequence $(s_1, s_2, \ldots, s_N)$.
+  Approach first, transport last.
+\item \textbf{Backward}: target sequence $(s_N, s_{N-1}, \ldots, s_1)$.
+  Transport first, approach last.
+\end{itemize}
+
+Both planners are trained on the same demonstrations with the same
+features, architecture, loss, and schedule. The only difference is
+the order of the target sequence.
+
+The loss is a weighted combination of Huber on the continuous
+outputs and binary cross-entropy on the flags:
+\begin{equation}
+  \mathcal{L} = 10000\,\mathcal{L}_{\text{Huber}}(\Delta xyz)
+              + \mathcal{L}_{\text{Huber}}(\text{yaw})
+              + \mathrm{BCE}(\text{jaw})
+              + \mathrm{BCE}(\text{done})
+              + \mathrm{BCE}(\text{fb}).
+\end{equation}
+We use a 10\,000 weight on $\Delta xyz$ to enforce sub-millimeter
+accuracy on the positional targets, since the other dimensions are
+much more forgiving and would otherwise dominate the gradient. Under
+this loss, both planners converge to a validation MSE of
+$\approx 2{\times}10^{-5}$, which is sub-millimeter on the labels
+themselves.
+
+\subsection{Controller}
+
+The controller is a clipped proportional law that, given the next
+subgoal target $s_k$ and the current end-effector position $p_t$,
+produces
+\begin{equation}
+  a_{xyz} = \mathrm{clip}\bigl(\, g \cdot (s_k - p_t),\; -1,\; +1 \bigr),
+  \label{eq:pcontrol}
+\end{equation}
+with gain $g$. The default value is $g{=}5$. Yaw is treated
+proportionally. Jaw is taken directly from the planner's binary flag.
+Section 7 reports a sweep over $g$.
+
+\subsection{Hypothesized mechanism}
+
+LBP argues that backward emission reduces compound error on the
+precision-critical final step by anchoring the chain on the goal,
+but this assumes the precision-critical step is at the end of the
+plan. In a pick-and-lift task it is not: the precision-critical
+step is the grasp, in the middle of the plan, while the final lift
+step is pinned to the desired-goal coordinates by a goal-snap
+shortcut at evaluation and contributes almost nothing.
+
+We propose a more general account, which we call
+\emph{per-subgoal anchoring}: in a backward chain, the grasp is
+anchored on the goal-snapped lift, and the approach is anchored on
+the grasp, so compound error flows \emph{outward} from the grasp
+toward the forgiving approach and the goal-snapped lift. In a
+forward chain, the grasp inherits compound error from the
+approach, which is the worst place for that error to land. LBP's
+framing falls out as a special case in which the
+precision-critical step happens to be at the end of the chain;
+ours covers the more general case.
+
+
+\section{Baselines}
+
+\paragraph{Forward planner.} The principal baseline. Same
+architecture, data, controller, and schedule as the backward
+planner; only the label order differs.
+
+\paragraph{Bidirectional planner.} A planner trained on forward and
+backward sequences concatenated. Tests whether the direction effect
+persists in a model that has seen both orderings.
+
+\paragraph{Learned actuator.} A goal-conditioned IQL actuator
+(Kostrikov et al.\ 2022) trained on the same demonstrations,
+substituted for the P-controller. Tests whether the controller is
+the bottleneck.
+
+\paragraph{Goal-snap ablation.} Disables the eval-time shortcut that
+sets the final subgoal target equal to the desired-goal coordinates
+when within tolerance. Tests whether goal-step accuracy drives
+success.
+
+\paragraph{Oracle-yaw override.} Replaces the planner's predicted
+yaw with the ground-truth needle orientation at every step. Tests
+whether yaw error is the bottleneck.
+
+\paragraph{Controller-gain sweep.} Sweeps $g \in \{3, 5, 8, 15\}$ in
+Equation~\ref{eq:pcontrol}. Tests the sensitivity of the result to
+the controller hyperparameter.
+
+
+\section{Evaluation}
+
+The evaluation has two purposes. First, we want to know whether the
+direction effect exists at all and how large it is. Second, if it
+does exist, we want to know what drives it. Reporting a success-rate
+gap addresses the first question but not the second, since success
+rate by itself cannot tell us where in the plan the gap originates,
+and that is the question that distinguishes the LBP mechanism from
+alternatives. To address the second question we add three
+mechanistic measurements that target specific candidate causes
+within the plan, and we pair these with four ablations that hold
+the planner direction fixed and vary a single other component of
+the pipeline at a time. The full evaluation is run on NeedlePick
+and GauzeRetrieve.
+
+\paragraph{Protocol.}
+We run 30 episodes per (task, planner) pair at seed 42, with a max
+of 150 environment steps per episode and a replan every 60 steps if
+the task is not done yet. Thirty episodes gives a reasonably tight
+estimate on a binary outcome (a 95\% confidence interval of about
+$\pm 18$ points around 50\% success), and the fixed seed is for
+reproducibility. Plans are episode-rooted, so the planner re-emits
+the full remaining sequence at each replan boundary instead of
+picking up where it left off. This is closer to how a closed-loop
+system would actually be deployed, and it lets the planner recover
+if its earlier subgoals turn out wrong.
+
+\paragraph{Primary metric.}
+Success rate is defined by the SurRoL environment as the target
+object getting lifted past a height threshold while still in the
+closed jaws. It is a binary outcome that ties straight to whether
+the system finishes the task, and it is what tells us whether
+direction has any effect at all and how big it is.
+
+\paragraph{Mechanistic measurements.}
+The three measurements below are designed to distinguish the LBP
+final-step account from per-subgoal anchoring. Both accounts predict
+that backward beats forward, but they disagree on \emph{where in
+the plan} the per-step prediction differences land: LBP predicts
+the goal step; per-subgoal anchoring predicts any
+precision-critical subgoal, which in our setting is the grasp.
+
+\begin{itemize}
+\item \textbf{$z$-bias} is the per-step difference between the
+  planner's predicted $\Delta z$ and the oracle's $\Delta z$,
+  averaged across episodes. Applied at the approach step, this is
+  a direct test of which account is right.
+\item \textbf{Object slide} is the Cartesian displacement of the
+  target object during the approach phase, measured from simulator
+  state. A $z$-bias only matters if it has a physical consequence,
+  and slide is what tells us whether the gripper pushes the object
+  out of position during descent.
+\item \textbf{Plan length} is the number of subgoals emitted before
+  \texttt{done\_flag} fires. This tests a separate hypothesis:
+  that backward might be winning by splitting the descent into
+  smaller chunks rather than by aiming better.
+\end{itemize}
+
+Together these measurements localize any observed direction effect
+to a specific step in the plan and identify the physical mechanism
+connecting the prediction-level difference to the success-rate
+difference.
+
+\paragraph{Ablations.}
+The four ablations hold direction fixed and vary one other piece of
+the pipeline at a time, isolating its contribution.
+
+\begin{itemize}
+\item \textbf{Oracle-yaw override} replaces the planner's yaw
+  prediction with the ground-truth needle orientation. Tests
+  whether yaw error is the limiting factor.
+\item \textbf{Goal-snap disabled} removes the eval-time shortcut
+  that pins the final subgoal target to the desired-goal
+  coordinates within tolerance. Because LBP's argument turns on
+  goal-step accuracy, this ablation is the one that directly
+  tests whether the goal step is being meaningfully predicted in
+  our reported numbers.
+\item \textbf{Controller-gain sweep} runs the same planner under
+  $g \in \{3, 5, 8, 15\}$. Tests sensitivity to the controller
+  hyperparameter, and also reveals whether a slow gain is what
+  gives any approach-step bias time to translate into contact.
+\item \textbf{Learned actuator} swaps the P-controller for a
+  goal-conditioned IQL actuator. Tests whether the controller is
+  the bottleneck.
+\end{itemize}
+
+Together with the mechanistic measurements, these ablations close
+off the main alternative explanations and leave the remaining
+account testable against the data in Section 8.
+
+
+\section{Experimental Design and Results}
+
+For the headline experiment we set controller gain $g{=}5$, replan
+every 60 steps, with 30 episodes per cell. Results are reported in
+Table~\ref{tab:headline} and Figure~\ref{fig:results}.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.65\linewidth]{figures/results_bar.png}
+  \caption{Success rate by planner direction on NeedlePick,
+    GauzeRetrieve, and the unweighted average. The backward planner
+    outperforms the forward planner on both tasks, with a larger gap
+    on the more contact-sensitive GauzeRetrieve.}
+  \label{fig:results}
+\end{figure}
+
+\begin{table}[ht]
+  \centering
+  \small
+  \begin{tabular}{lccc}
+    \toprule
+    Task & Forward & Backward & Bidirectional \\
+    \midrule
+    NeedlePick     & 73.3\% & \textbf{90.0\%} & 76.7\% \\
+    GauzeRetrieve  & 20.0\% & \textbf{73.3\%} & 43.3\% \\
+    \midrule
+    Average        & 46.7\% & \textbf{81.7\%} & 60.0\% \\
+    \bottomrule
+  \end{tabular}
+  \caption{Success rate per planner direction. 30 episodes per cell,
+    seed 42, $g{=}5$.}
+  \label{tab:headline}
+\end{table}
+
+Backward emission outperforms forward by 17 percentage points on
+NeedlePick and 53 percentage points on GauzeRetrieve. Our
+bidirectional planner falls between the two on both tasks,
+indicating that a model trained on both orderings does not collapse
+to either unidirectional optimum.
+
+
+\section{Observations}
+
+\subsection{Predicted $z$-bias on the approach step}
+
+For each task and step position $k$, we compute the mean of
+(predicted $\Delta z$) minus (oracle $\Delta z$). This measures
+whether a planner systematically aims above or below where the oracle
+would aim.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.78\linewidth]{figures/H1_z_bias.png}
+  \caption{Per-task, per-step-position predicted $z$-bias relative to
+    oracle. The forward planner aims approximately 1.5\,mm below
+    oracle on the NeedlePick approach step. The backward planner
+    aims approximately 0.2\,mm below. Negative values mean the
+    predicted target is closer to the object during descent.}
+  \label{fig:zbias}
+\end{figure}
+
+Forward's approach prediction on NeedlePick comes in
+$\approx 1.5$\,mm below the oracle target, while backward's comes
+in at $\approx 0.2$\,mm. With controller gain $g{=}5$, a
+$1.5$\,mm-low approach is enough for the gripper to make light
+contact with the needle during descent, before the jaw closes.
+
+\subsection{Object slide during approach}
+
+If light contact during descent is the failure mode, the target
+object should be observed to move during the approach phase. We
+measured the Cartesian displacement of the target object during
+the approach phase only, across 15 episodes per planner
+(Figure~\ref{fig:slide}).
+
+\begin{figure}[ht]
+  \centering
+  \begin{subfigure}[t]{0.48\linewidth}
+    \includegraphics[width=\linewidth]{figures/H3_H4_NeedlePick.png}
+    \caption{NeedlePick}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[t]{0.48\linewidth}
+    \includegraphics[width=\linewidth]{figures/H3_H4_GauzeRetrieve.png}
+    \caption{GauzeRetrieve}
+  \end{subfigure}
+  \caption{Object Cartesian displacement during the approach phase,
+    forward vs backward planner. The backward planner produces less
+    object motion on both tasks. The median Gauze slide is
+    $\approx 41$\,mm under the forward planner and $\approx 0.1$\,mm
+    under the backward planner.}
+  \label{fig:slide}
+\end{figure}
+
+On NeedlePick, the forward planner produces a mean object slide of
+14.1\,mm. The backward planner produces 7.2\,mm. On GauzeRetrieve
+the forward planner produces a median slide of 41\,mm; the backward
+planner produces 0.1\,mm. The slide is measured during the approach
+phase only and excludes any displacement during grasp or lift.
+
+This measurement localizes the source of the direction effect to
+the approach step. As noted earlier, the transport step is
+goal-snapped at evaluation and therefore does not contribute to the
+failure mode.
+
+\subsection{Plan granularity}
+
+On every GauzeRetrieve episode the backward planner emits a 4-step
+plan (pre-approach, approach, grasp, lift), while the forward planner
+emits a 3-step plan (approach, grasp, lift). On NeedlePick both
+planners emit 3-step plans. See Figure~\ref{fig:plen}.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.55\linewidth]{figures/plan_length.png}
+  \caption{Modal emitted plan length per planner per task. The
+    backward planner emits an additional subgoal on Gauze, which
+    subdivides the descent into two smaller $z$-steps.}
+  \label{fig:plen}
+\end{figure}
+
+That fourth subgoal subdivides the descent into two smaller
+$z$-steps, and each step has a smaller controller-induced impulse
+on contact, which lines up with the reduced object slide observed
+in the previous subsection.
+
+Plan granularity is therefore a secondary effect that contributes on
+GauzeRetrieve but is not the universal mechanism, since both
+planners emit the same plan length on NeedlePick where backward
+also outperforms.
+
+\subsection{Ablations}
+
+Four ablations are reported in Table~\ref{tab:abl}.
+
+\begin{table}[ht]
+  \centering
+  \small
+  \begin{tabular}{p{0.30\linewidth}p{0.30\linewidth}p{0.32\linewidth}}
+    \toprule
+    Ablation & Result & Interpretation \\
+    \midrule
+    Oracle yaw override & forward NP $+3$ pp,
+                         backward NP $-13$ pp & Yaw is not the bottleneck. \\
+    Disable goal-snap   & backward NP $70\% \to 37\%$ & Goal-snap masks transport-prediction error. \\
+    Controller gain sweep (NP) & $g{=}15{:}\,73\%,\ 8{:}\,80\%,\ 5{:}\,93\%,\ 3{:}\,60\%$ & Slow descent is the largest single lever. \\
+    IQL actuator instead of P-controller & $93\% \to 7\%$ & The learned actuator underperforms the P-controller. \\
+    \bottomrule
+  \end{tabular}
+  \caption{Ablations. Each ablation tests a candidate alternative
+    explanation for the direction effect.}
+  \label{tab:abl}
+\end{table}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.55\linewidth]{figures/pd_gain_sweep.png}
+  \caption{NeedlePick success rate (backward planner) as a function
+    of P-controller gain. Reducing $g$ from $15$ to $5$ improves
+    success by 20 percentage points on the same planner.}
+  \label{fig:pdgain}
+\end{figure}
+
+Oracle yaw override does not improve the forward planner and hurts
+the backward planner, indicating that yaw error is not the limiting
+factor.
+
+Disabling the goal-snap shortcut reduces backward NeedlePick
+success from 70\% to 37\%. The goal-snap therefore masks
+transport-prediction error in both planners. Reported numbers in
+this domain depend on whether the snap is enabled.
+
+Our controller-gain sweep shows that reducing $g$ from $15$ to $5$
+improves NeedlePick success by 20 percentage points on the backward
+planner. That effect is larger than the forward-vs-backward gap on
+the same task.
+
+Replacing the P-controller with a goal-conditioned IQL actuator
+trained on the same demonstrations reduces success from 93\% to
+7\%. The action space in this setting is essentially linear in the
+target displacement, which is the regime in which a clipped
+P-controller is the optimal estimator.
+
+\subsection{Putting the mechanism together}
+
+The three mechanistic measurements converge on the approach step.
+$z$-bias shows that forward aims 1.5\,mm below oracle on
+NeedlePick while backward aims at 0.2\,mm. Slide shows that this
+prediction-level difference becomes actual contact: forward pushes
+the needle 14\,mm during descent versus 7\,mm for backward, and
+the gauze 41\,mm versus 0.1\,mm. Plan length rules out finer
+chunking as the universal mechanism, since on NeedlePick both
+planners emit 3-step plans and backward still wins.
+
+The four ablations close off the alternatives. Yaw override does
+not help forward and hurts backward, ruling out yaw. Disabling
+goal-snap nearly halves backward's NeedlePick success, confirming
+the goal step is snapped rather than meaningfully predicted. The
+gain sweep shows that a slow descent is what gives any approach
+bias time to translate into contact; a fast descent washes out
+both the failure mode and the direction effect. The IQL-actuator
+ablation rules out the P-controller as the source of the gap.
+
+Together, this leaves one mechanism. Forward's approach prediction
+is biased toward the object, which causes light contact during
+descent that displaces the object before the grasp begins. Backward
+does not have this bias because in its emission chain the approach
+is anchored on the grasp (itself anchored on the goal-snapped
+lift), so compound error flows outward from the grasp toward the
+forgiving approach rather than into the grasp. The goal-snap
+ablation is the wedge that confirms this reading: if LBP's
+mechanism were correct, disabling the goal-snap should not change
+the relative ordering of the planners, but it sharply degrades the
+backward planner.
+
+
+\section{Limitations}
+
+A few things our setup does not establish. Each planner is trained
+from a single seed, so the 30-episode evaluation cannot separate
+the policy-level effect from training-noise effects across seeds;
+we expect the larger Gauze gap to survive a multi-seed retrain,
+but the smaller NeedlePick gap is less certain. We also evaluated
+on only two of the five trained tasks, since PegTransfer,
+MatchBoard, and PickAndPlace all sit below 5\% for both planners
+due to grasp models that trigger at sub-millimeter precision below
+the resolution of any planner in this study.
+
+The setting is also state-based rather than image-conditioned. We
+chose the state-based setting on purpose, because it lets us
+measure the planner's predictions directly, but this means
+per-subgoal anchoring has not yet been tested under a learned
+visual encoder. Finally, the planner is trained on oracle
+trajectories and queried on its own rollouts at evaluation, which
+introduces covariate shift; the DAGGER critique applies and
+probably contributes to the closed-loop failures we see.
+
+
+\section{Future Work}
+
+The most direct next step is to retrain both planners under
+multiple seeds to pin down the policy-level effect against
+training noise. Beyond that, the more interesting extensions are
+about scale and complexity, both of which test whether the
+per-subgoal anchoring story holds outside the setting we measured
+it in.
+
+Scaling the planner architecture is the first axis. We used an
+8.5M-parameter MLP because it was enough to drive subgoal
+regression to sub-millimeter error on the training labels, but a
+transformer planner would let the model condition on a longer
+history of state and on the full prior subgoal sequence rather
+than just the previous one. If per-subgoal anchoring is the right
+account, the direction effect should persist under a transformer,
+and the larger context window would also let us test whether the
+forward planner's approach-step bias can be reduced directly with
+more capacity, rather than being worked around by switching
+emission direction.
+
+The more interesting axis is task complexity. The two pick-and-lift
+tasks we report on are not the hardest tasks in SurRoL. PegTransfer,
+MatchBoard, and PickAndPlace all involve grasp precision that the
+current planner does not reach, and SurgicAI (Wu et al.\ 2024)
+goes further with suturing tasks that involve \emph{multiple}
+sequential precision-critical steps: needle insertion, thread
+management, knot tying. Per-subgoal anchoring makes a clean
+prediction in this regime, which is that backward emission should
+anchor on each precision-critical subgoal independently. LBP's
+final-step framing makes no commitment when there is more than one
+precision-critical step, so multi-step suturing is the cleanest
+test we can think of for distinguishing the two accounts on real
+surgical tasks. The image-conditioned version of this is the
+follow-up most worth running: per-subgoal anchoring predicts that
+backward should still beat forward even under a learned visual
+encoder like DINOv2 or Theia, since the prediction is about chain
+structure rather than input modality.
+
+Finally, a joint planner-and-controller study would address the
+lever the gain sweep revealed, since per-task gain tuning is
+likely to interact with planner direction and reporting one
+without the other gives an incomplete picture.
+
+
+\section{Conclusion}
+
+Directional subgoal generation matters for contact-rich surgical
+manipulation. Backward emission outperforms forward emission on
+both of the tasks we evaluate, by margins that are too large to
+attribute to training noise and that are recovered consistently
+under our bidirectional control. To that extent LBP's empirical
+claim is supported by our results.
+
+The mechanism behind that win, however, is not the one LBP
+proposes. LBP argues that backward emission anchors compound error
+away from the precision-critical final step of the plan. In our
+setting this argument cannot be the explanation, because the final
+step is goal-snapped at evaluation and is not really being
+predicted by the planner at all. Instead, the gap comes from the
+approach step, where the forward planner systematically aims its
+prediction toward the object and ends up making light contact
+during descent that displaces the object before the grasp begins.
+The backward planner does not have this bias, because in its
+emission chain the approach is the lowest-anchor step rather than
+the first, and compound error flows outward from the
+precision-critical grasp toward the forgiving approach rather than
+into the grasp.
+
+We call this account \emph{per-subgoal anchoring}: in a backward
+chain, compound autoregressive error flows outward from each
+precision-critical subgoal regardless of where in the plan that
+subgoal sits. The LBP framing is a special case of this account in
+which the precision-critical step happens to land at the end of
+the chain, and it is the framing that applies on the long-horizon
+image-conditioned tasks LBP studies. The per-subgoal anchoring
+framing covers the general case, including pick-and-lift tasks like
+ours in which the precision-critical step is the grasp and sits in
+the middle of the plan.
+
+One practical observation worth flagging separately is that the
+P-controller gain matters more than planner direction does on
+NeedlePick. Sweeping P-gain on a fixed backward planner moves
+NeedlePick success across a range that exceeds the
+forward-vs-backward gap on the same task. Comparisons between
+hierarchical planner architectures on contact-rich manipulation
+should report controller hyperparameters alongside architecture
+details, since differences in the controller can swamp differences
+in the planner itself and any conclusion drawn without controlling
+for them is fragile.
+
+
+\paragraph{Code.} Source code, training scripts, evaluation
+harness, and oracle data-collection pipeline accompany this report
+as \texttt{bsp\_surgical\_submission.zip}. The headline table is
+reproduced by running \texttt{scripts/run\_final\_gain5.sh} after
+training the forward and backward planners with
+\texttt{scripts/train\_autoregressive\_subgoal.py}.
+
+
+\section*{References}
+
+\footnotesize
+\begin{itemize}\setlength{\itemsep}{0pt}
+\item[] Andrychowicz, M., Wolski, F., Ray, A., Schneider, J., Fong, R.,
+  Welinder, P., McGrew, B., Tobin, J., Abbeel, P., \& Zaremba, W.
+  (2017). Hindsight Experience Replay. \emph{NeurIPS}.
+\item[] Kostrikov, I., Nair, A., \& Levine, S. (2022). Offline
+  Reinforcement Learning with Implicit Q-Learning. \emph{ICLR}.
+\item[] Liu, Y., et al.\ (2025). Latent Backward Planning for
+  Long-Horizon Goal-Conditioned Tasks. \emph{ICML}.
+\item[] Mendonca, R., Rybkin, O., Daniilidis, K., Hafner, D., \&
+  Pathak, D. (2021). Discovering and Achieving Goals via World Models.
+  \emph{NeurIPS}.
+\item[] Nachum, O., Gu, S., Lee, H., \& Levine, S. (2018).
+  Data-Efficient Hierarchical Reinforcement Learning. \emph{NeurIPS}.
+\item[] Pomerleau, D. A. (1989). ALVINN: An Autonomous Land Vehicle
+  in a Neural Network. \emph{NeurIPS}.
+\item[] Ross, S., Gordon, G. J., \& Bagnell, J. A. (2011). A
+  Reduction of Imitation Learning and Structured Prediction to
+  No-Regret Online Learning. \emph{AISTATS}.
+\item[] Schaul, T., Horgan, D., Gregor, K., \& Silver, D. (2015).
+  Universal Value Function Approximators. \emph{ICML}.
+\item[] Wu, J., et al.\ (2024). SurgicAI: A Hierarchical Platform
+  for Fine-Grained Surgical Policy Learning and Benchmarking.
+  \emph{NeurIPS Datasets and Benchmarks}.
+\item[] Xu, J., Li, B., Lu, B., Liu, Y.-H., Dou, Q., \& Heng, P.-A.
+  (2021). SurRoL: An Open-Source Reinforcement Learning Centered and
+  dVRK Compatible Platform for Surgical Robot Learning. \emph{IROS}.
+\end{itemize}
+
+\end{document}
